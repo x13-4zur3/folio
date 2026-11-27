@@ -20,7 +20,8 @@
         "minHeight": 720,
         "backgroundColor": "#08090A",
         "theme": "Dark",
-        "dragDropEnabled": false
+        "decorations": false,
+        "dragDropEnabled": true
       }
     ],
     "security": {
@@ -29,6 +30,7 @@
       "capabilities": ["main"]
     }
   },
+  "plugins": { "fs": { "scopeDroppedPaths": false } },
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "deb", "appimage", "dmg"],

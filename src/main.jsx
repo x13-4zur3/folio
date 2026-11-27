@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowDownToLine, ArrowLeft, ArrowUpRight, BarChart3, BookOpen, CalendarDays,
-  ChevronDown, ChevronRight, CircleHelp, Command, Database, File, FileSpreadsheet, FileText,
-  FolderOpen, Layers3, ListFilter, LoaderCircle, PanelRight, PanelRightClose, Columns2, Maximize2, Plus, Search, Settings2, Shapes, Sparkles, Trash2, GitBranch, Pin, GitCompare, Save, RefreshCw, Server,
+  ChevronDown, ChevronRight, CircleHelp, Command, File, FileSpreadsheet, FileText,
+  FolderOpen, Layers3, ListFilter, PanelRight, PanelRightClose, Columns2, Maximize2, Plus, Search, Settings2, Shapes, Sparkles, Trash2, GitBranch, Pin, GitCompare, Save, RefreshCw, Server,
   Table2, Upload, X,
 } from 'lucide-react';
 import { comparePeriods, getDashboard, makePlan, sampleSources, defaultPrompt, displayPeriod, formatNumber, modelContext, schema } from './analysis';
@@ -22,7 +22,10 @@ import { readBundle, writeBundle } from './portable';
 import { compileExpression } from './calculated';
 import { ruleIntent } from './deterministic';
 import { LocalEngineControl, useLocalEngine } from './LocalEngine';
-import { chooseSources, chooseWorkspace, nativeDesktop, requestOllama, saveFile as download, watchWorkspaceFiles } from './platform';
+import { chooseSources, chooseWorkspace, isSourceName, isWorkspaceName, nativeDesktop, readSourcePaths, requestOllama, saveFile as download, watchFileDrops, watchWorkspaceFiles, workspaceAt } from './platform';
+import { DesktopTitlebar } from './DesktopChrome';
+import { ActionToasts, useActionToasts } from './ActionToasts';
+import { CommandMenu, KeyCaps, ShortcutCheatsheet, useRecentCommands } from './CommandPalette';
 import { reconcileRows } from './reconcile';
 import { unifyRecipe } from './batch';
 import { CalculatedForm, ReconcileForm, ReportForm } from './SuiteDialogs';
@@ -46,10 +49,6 @@ function isNumericCell(value) {
   return typeof value === 'number' || /^\d{4}-\d{2}(?:-\d{2})?(?:$|T)/.test(String(value ?? ''));
 }
 
-function Wordmark() {
-  return <span className="wordmark" aria-hidden="true"><i /><i /><i /></span>;
-}
-
 function FileBadge({ type, small = false }) {
   const tabular = ['CSV', 'TSV', 'XLSX'].includes(type);
   const Icon = tabular ? FileSpreadsheet : type === 'PDF' ? FileText : File;
@@ -63,12 +62,12 @@ function evidenceType(source) {
   return 'Text document';
 }
 
-function Modal({ title, children, close, icon: Icon, wide, anchor }) {
+function Modal({ title, children, close, icon: Icon, wide, anchor, variant = '' }) {
   const dialog = useRef(null);
   useEffect(() => {
     const previous = document.activeElement;
     const first = dialog.current?.querySelector('input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(.modal-close):not(:disabled)');
-    first?.focus();
+    (first || dialog.current?.querySelector('.modal-close'))?.focus();
     return () => previous?.focus();
   }, []);
   function trapFocus(event) {
@@ -82,7 +81,7 @@ function Modal({ title, children, close, icon: Icon, wide, anchor }) {
     }
   }
   return <div className={`modal-backdrop ${anchor ? 'anchored-backdrop' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
-    <div className={`modal ${wide ? 'wide-modal' : ''} ${anchor ? 'anchored-modal' : ''}`} style={anchor} ref={dialog} role="dialog" aria-modal="true" aria-label={title} onKeyDown={trapFocus}>
+    <div className={`modal ${wide ? 'wide-modal' : ''} ${anchor ? 'anchored-modal' : ''} ${variant}`} style={anchor} ref={dialog} role="dialog" aria-modal="true" aria-label={title} onKeyDown={trapFocus}>
       <div className="modal-title">{Icon && <span className="modal-icon"><Icon size={18} /></span>}<h2>{title}</h2><button className="icon-button modal-close" aria-label="Close dialog" onClick={close}><X size={18} /></button></div>
       {children}
     </div>
@@ -159,7 +158,8 @@ function App() {
   const splitStart = useRef(null);
   const [evidence, setEvidence] = useState(null);
   const [draft, setDraft] = useState(null);
-  const [status, setStatus] = useState('');
+  const { items: toasts, notify: setStatus, dismiss, takeUndo, forgetUndo, undoId } = useActionToasts();
+  const [portableFile, setPortableFile] = useState({ name:'', workspace:initialWorkspace, draft:false, prompt:'' });
   const [savedAt, setSavedAt] = useState(0);
   const [clock, setClock] = useState(Date.now());
   const [bundleBusy, setBundleBusy] = useState(false);
@@ -167,13 +167,14 @@ function App() {
   const [requestedWorkspace, setRequestedWorkspace] = useState(null);
   const [formulaAnchor, setFormulaAnchor] = useState(null);
   const [report, setReport] = useState(null);
-  const [commandIndex, setCommandIndex] = useState(0);
+  const [recentCommands, rememberCommand] = useRecentCommands();
   const restoreViewport = useRef(null);
   const tableView = useRef(null);
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [search, setSearch] = useState('');
+  const [dropRecipe, setDropRecipe] = useState('');
+  const nativeDrop = useRef(null);
   const [engineOpen, setEngineOpen] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const engine = useLocalEngine(workspace.ollamaEndpoint, workspace.model, ready);
@@ -209,7 +210,7 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
-    loadWorkspace().then(saved => { if (mounted && saved) setWorkspace(saved); })
+    loadWorkspace().then(saved => { if (mounted && saved) { setWorkspace(saved); setPortableFile({ name:'', workspace:saved, draft:false, prompt:'' }); } })
       .catch(() => { if (mounted) setStatus('Local storage could not be opened.'); })
       .finally(() => { if (mounted) setReady(true); });
     return () => { mounted = false; };
@@ -235,10 +236,21 @@ function App() {
   }, [ready]);
 
   useEffect(() => {
-    if (!requestedWorkspace || bundleBusy || importing) return;
+    if (!nativeDesktop) return;
+    let active = true;
+    const listener = watchFileDrops(event => { if (active) nativeDrop.current(event); });
+    void listener.catch(() => { if (active) setStatus('Native file drop could not be initialized.', { kind:'error' }); });
+    return () => {
+      active = false;
+      void listener.then(unlisten => unlisten()).catch(() => {});
+    };
+  }, [setStatus]);
+
+  useEffect(() => {
+    if (!ready || !requestedWorkspace || bundleBusy || importing) return;
     setRequestedWorkspace(null);
     openPortable(requestedWorkspace);
-  }, [requestedWorkspace, bundleBusy, importing]);
+  }, [ready, requestedWorkspace, bundleBusy, importing]);
 
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 15000);
@@ -246,11 +258,20 @@ function App() {
   }, []);
   useEffect(() => {
     function shortcuts(event) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (event.defaultPrevented || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      const modifier = event.ctrlKey || event.metaKey;
+      const question = key === '?' || key === '/' && event.shiftKey;
+      const editing = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+      if (modifier && key === 'k') {
         event.preventDefault();
-        setSearch('');
-        setCommandIndex(0);
         setModal(value => value === 'commands' ? '' : 'commands');
+      } else if (!event.altKey && (modifier && key === '/' || question && !modifier && !editing && (!modal || modal === 'help') && workspace.singleKeyShortcuts !== false)) {
+        event.preventDefault();
+        if (!event.repeat) setModal(value => value === 'help' ? '' : 'help');
+      } else if (modifier && key === 'z' && !event.shiftKey && !event.altKey && !modal && !event.repeat) {
+        if (editing && !editing.matches('select, input[type="checkbox"], input[type="radio"]')) return;
+        if (undoAction()) event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && ['j','a'].includes(event.key.toLowerCase())) {
         event.preventDefault();
         if (event.key.toLowerCase() === 'j') setModal('reconcile');
@@ -270,14 +291,14 @@ function App() {
         else if (!modal) setEvidence(null);
       } else if (!modal && workspace.singleKeyShortcuts !== false && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
         && event.key.toLowerCase() === 'c' && !event.repeat
-        && !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) {
+        && !editing) {
         event.preventDefault();
         newAnalysis();
       }
     }
     window.addEventListener('keydown', shortcuts);
     return () => window.removeEventListener('keydown', shortcuts);
-  }, [modal, selection.size, workspace, route, dashboard, board, current, layout, paneWidth, stage, tab, pipelineOpen, evidence, widgets, prompt, loading, importing, bundleBusy]);
+  }, [modal, selection.size, workspace, route, dashboard, board, current, layout, paneWidth, stage, tab, pipelineOpen, evidence, widgets, prompt, loading, importing, bundleBusy, ready, portableFile]);
 
   useEffect(() => { setSelection(new Set(restoreViewport.current?.selected || [])); }, [tableKey, filter.kind, filter.value, stage, board.steps]);
   useEffect(() => {
@@ -316,7 +337,7 @@ function App() {
 
   function selectBoard(id) {
     setDraft(null);
-    setWorkspace(value => ({ ...value, current: id }));
+    setWorkspace(value => value.current === id ? value : { ...value, current: id });
     resetView();
   }
 
@@ -324,7 +345,6 @@ function App() {
     setDraft({ id: crypto.randomUUID(), title: 'New analysis', sourceIds: [], plan: null, style: 'line', status: 'draft' });
     resetView();
     setModal('');
-    setStatus('');
   }
 
   function saveBoard(next) {
@@ -342,13 +362,15 @@ function App() {
       const viewport = document.querySelector('.table-scroll');
       const reference = evidence && Object.fromEntries(['sourceId','tableIndex','index','number','field','text'].map(key => [key,evidence[key]]));
       const data = await writeBundle(workspace, { route, tab, layout, paneWidth, pipelineOpen, stage, prompt, draft: !!draft, selected: [...selection], evidence: reference, table: tableView.current?.snapshot(), left: viewport?.scrollLeft || 0, top: viewport?.scrollTop || 0 });
-      if (!await download(`${filename(board.title)}.folio`, data)) return;
+      const name = await download(portableFile.name || `${filename(board.title)}.folio`, data);
+      if (!name) return;
+      setPortableFile({ name, workspace, draft:!!draft, prompt });
       const now = Date.now();
       setSavedAt(now);
       setClock(now);
       setModal('');
-      setStatus('Workspace bundle saved.');
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+      setStatus('Workspace bundle saved.', { kind:'save' });
+    } catch (error) { notifyError(error); }
     finally { setBundleBusy(false); }
   }
 
@@ -389,6 +411,9 @@ function App() {
       };
       setDraft(view.draft ? { id: crypto.randomUUID(), title: 'New analysis', sourceIds: [], plan: null, style: 'line', status: 'draft' } : null);
       setWorkspace(restored.workspace);
+      const restoredPrompt = typeof view.prompt === 'string' ? view.prompt.slice(0,4000) : '';
+      setPortableFile({ name:file.name, workspace:restored.workspace, draft:!!view.draft, prompt:restoredPrompt });
+      forgetUndo();
       setSelection(new Set(restoreViewport.current.selected));
       setRoute(['dashboard','library','sources'].includes(view.route) ? view.route : 'dashboard');
       setTab(['dashboard','data','evidence'].includes(view.tab) ? view.tab : 'dashboard');
@@ -397,14 +422,64 @@ function App() {
       setPipelineOpen(view.pipelineOpen === true);
       const active = restored.workspace.boards.find(item => item.id === restored.workspace.current);
       setStage(Number.isInteger(view.stage) && view.stage >= 0 && view.stage <= (active?.steps?.length || 0) ? view.stage : null);
-      setPrompt(typeof view.prompt === 'string' ? view.prompt.slice(0,4000) : '');
+      setPrompt(restoredPrompt);
       setModal('');
-      setStatus(`Opened ${file.name}`);
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+      setStatus(`Opened ${file.name}`, { kind:'success' });
+    } catch (error) { notifyError(error); }
     finally { setBundleBusy(false); }
   }
 
   function filename(name) { return name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'folio-workspace'; }
+
+  function notifyError(error) {
+    setStatus(error instanceof Error ? error.message : String(error), { kind:'error' });
+  }
+
+  function clearDrag() {
+    dragDepth.current = 0;
+    setDragging(false);
+    setDropRecipe('');
+  }
+
+  function recipeAt(target) {
+    return target instanceof Element ? target.closest('[data-recipe-id]')?.dataset.recipeId || '' : '';
+  }
+
+  async function receiveDrop(entries, recipeId) {
+    if (!entries.length || importedBusy.current || bundleBusy) return;
+    const name = entry => typeof entry === 'string' ? entry : entry.name;
+    const bundles = entries.filter(entry => isWorkspaceName(name(entry)));
+    if (bundles.length) {
+      if (entries.length !== 1) { setStatus('Drop one .folio workspace at a time, on its own.', { kind:'error' }); return; }
+      pendingRecipe.current = null;
+      setRequestedWorkspace(typeof bundles[0] === 'string' ? workspaceAt(bundles[0]) : bundles[0]);
+      return;
+    }
+    const sources = entries.filter(entry => isSourceName(name(entry)));
+    if (!sources.length) { setStatus('Drop a spreadsheet, PDF, text document, or .folio workspace.', { kind:'error' }); return; }
+    try {
+      const files = typeof sources[0] === 'string' ? await readSourcePaths(sources) : sources;
+      if (importedBusy.current) return;
+      pendingRecipe.current = (workspace.recipes || []).find(recipe => recipe.id === recipeId) || null;
+      await addFiles(files);
+      const skipped = entries.length - sources.length;
+      if (skipped) setStatus(`Skipped ${skipped} unsupported ${skipped === 1 ? 'file' : 'files'}.`);
+    } catch (error) { notifyError(error); }
+  }
+
+  function handleNativeDrop(event) {
+    if (event.type === 'leave') { clearDrag(); return; }
+    const scale = window.devicePixelRatio || 1;
+    const recipeId = recipeAt(document.elementFromPoint(event.position.x / scale, event.position.y / scale));
+    if (event.type === 'drop') {
+      clearDrag();
+      void receiveDrop(event.paths, recipeId);
+      return;
+    }
+    if (event.type === 'enter') setDragging(event.paths.some(path => isSourceName(path) || isWorkspaceName(path)));
+    setDropRecipe(recipeId);
+  }
+  nativeDrop.current = handleNativeDrop;
 
   function publishDataset(source, extraSources = []) {
     const next = { id:crypto.randomUUID(), title:source.name, sourceIds:[source.id], plan:makePlan('Count records by Status',[source]), status:'draft', style:'line' };
@@ -444,7 +519,6 @@ function App() {
     setRoute('dashboard');
     setLayout(value => value === 'source' ? 'split' : value);
     setTab('data');
-    setStatus(`Added ${name}`);
   }
 
   function openReport() {
@@ -469,17 +543,62 @@ function App() {
   function appendStep(step, options = {}) {
     if (loading || importing) { setStatus('Wait for the current operation to finish.'); return false; }
     if (stage !== null) { setStatus('Return to Latest to add a step.'); return false; }
-    const ordered = options.replace ? steps.map(item => item.id === options.replace ? { ...item, enabled: false } : item) : steps;
-    saveBoard({ ...board, ...options.board, steps: [...ordered, { ...step, id: crypto.randomUUID() }] });
+    const previous = options.replace && steps.find(item => item.id === options.replace);
+    const replacement = previous && { ...previous, enabled:false };
+    const ordered = previous ? steps.map(item => item === previous ? replacement : item) : steps;
+    const id = crypto.randomUUID();
+    saveBoard({ ...board, ...options.board, steps: [...ordered, { ...step, id }] });
+    if (['cleanup','delete','patch','calculate'].includes(step.kind)) {
+      const kind = step.kind === 'delete' ? 'delete' : 'cleanup';
+      const message = options.message || (step.kind === 'calculate' ? `Added ${step.name}` : `${step.title} · Applied`);
+      const revert = items => items.filter(item => item.id !== id).map(item => item === replacement ? previous : item);
+      setStatus(message, { kind, undo:{ boardId:board.id, revert } });
+    }
     return true;
   }
 
   function updateStep(id, remove) {
     if (loading || importing) return;
-    const next = remove ? steps.filter(step => step.id !== id) : steps.map(step => step.id === id ? { ...step, enabled: step.enabled === false } : step);
+    const index = steps.findIndex(step => step.id === id);
+    if (index < 0) return;
+    const previous = steps[index];
+    const updated = { ...previous, enabled:previous.enabled === false };
+    const next = remove ? steps.filter(step => step.id !== id) : steps.map(step => step.id === id ? updated : step);
     saveBoard({ ...board, steps: next });
+    const revert = items => remove ? [...items.slice(0,index), previous, ...items.slice(index)] : items.map(item => item === updated ? previous : item);
+    setStatus(`${previous.title} · ${remove ? 'Removed' : updated.enabled ? 'Enabled' : 'Disabled'}`, { kind:remove ? 'delete' : 'cleanup', undo:{ boardId:board.id, revert } });
     setStage(null);
     setEvidence(null);
+  }
+
+  function changeCitation(key, status) {
+    const previous = workspace.audits?.[key];
+    if ((previous || '') === status) return;
+    setWorkspace(value => ({ ...value, audits:{ ...value.audits, [key]:status } }));
+    setStatus(status === 'flagged' ? 'Citation flagged.' : status === 'verified' ? 'Citation verified.' : 'Citation marked unreviewed.', {
+      kind:status === 'flagged' ? 'flag' : 'success', undo:{ citation:key, previous },
+    });
+  }
+
+  function undoAction(id) {
+    if (bundleBusy || importing || loading) return false;
+    const action = takeUndo(id);
+    if (!action) return false;
+    if (action.citation) {
+      setWorkspace(value => {
+        const audits = { ...value.audits };
+        if (action.previous === undefined) delete audits[action.citation];
+        else audits[action.citation] = action.previous;
+        return { ...value, audits };
+      });
+      setStatus('Citation change undone.', { kind:'success' });
+    } else {
+      setWorkspace(value => ({ ...value, boards:value.boards.map(item => item.id === action.boardId
+        ? { ...item, steps:action.revert(item.steps || []) } : item) }));
+      if (board.id === action.boardId) { setStage(null); setEvidence(null); }
+      setStatus('Pipeline change undone.', { kind:'success' });
+    }
+    return true;
   }
 
   function setViewFilter(value) {
@@ -513,12 +632,9 @@ function App() {
 
   function runRecipe(id, files) {
     if (importedBusy.current) return;
+    if (files) { clearDrag(); void receiveDrop(files, id); return; }
     pendingRecipe.current = (workspace.recipes || []).find(recipe => recipe.id === id);
-    if (files) {
-      dragDepth.current = 0;
-      setDragging(false);
-      addFiles(files);
-    } else browseSources();
+    browseSources();
   }
 
   function pin(kind, index) {
@@ -576,7 +692,6 @@ function App() {
     activeAnalysis.current++;
     setLoading(false);
     setStreaming(false);
-    setStatus('');
     setModal('');
     const errors = [];
     const results = [];
@@ -692,7 +807,6 @@ function App() {
       startBulk('transform', wanted, 'nulls', table, columns, pin);
       return;
     }
-    setStatus('');
     setLoading(true);
     setStreaming(false);
     const request = ++activeAnalysis.current;
@@ -795,35 +909,53 @@ function App() {
       : metadata?.mode && metadata.mode !== 'model'
         ? { kind: 'cleanup', operation: metadata.mode, fields: metadata.fields, title: cleanupLabels[metadata.mode], ...(!allVisible && { indices }) }
         : { kind: 'patch', title: metadata?.instruction || 'AI transform', changes };
-    appendStep({ ...step, ...reference });
+    const message = step.kind === 'delete' ? `Removed ${indices.length} ${indices.length === 1 ? 'row' : 'rows'} from this view`
+      : `Pipeline step updated ${changes.length} ${changes.length === 1 ? 'cell' : 'cells'}`;
+    if (!appendStep({ ...step, ...reference }, { message })) return;
     setEvidence(null);
     setModal('');
     setBulk(null);
     setPrompt('');
     setSelection(new Set());
-    setStatus(step.kind === 'delete' ? `Removed ${indices.length} rows from this view` : `Pipeline step updated ${changes.length} cells`);
   }
 
   function resizePane(width) {
     setPaneWidth(Math.round(Math.max(216, Math.min(620, window.innerWidth - 550, width))));
   }
 
+  function navigateView(view) {
+    if (view === 'library' || view === 'sources') {
+      setRoute(view);
+      if (view === 'sources') setLayout(value => value === 'editor' ? 'split' : value);
+    } else {
+      setRoute('dashboard');
+      setTab(view);
+    }
+    setLayout(value => value === 'source' ? 'split' : value);
+  }
+
+  function runCleanupCommand(operation) {
+    setModal('');
+    addCleanup(operation);
+  }
+
   const availableActions = [
-    ['Save Workspace', Save, savePortable, 'Ctrl S'],
-    ['Open Workspace', FolderOpen, browsePortable, 'Ctrl O'],
-    ['Reconcile Datasets', GitCompare, () => setModal('reconcile'), 'Ctrl Shift J'],
-    ['Add Calculated Column', Plus, () => openCalculated(), 'Ctrl Shift A'],
-    ['Export Audit Report', BookOpen, openReport, 'Ctrl E'],
-    ['New analysis', Plus, newAnalysis, 'C'],
-    ['Import files', Upload, () => setModal('import')],
-    ['View all sources', Layers3, () => { setRoute('sources'); setModal(''); }],
-    ['View dashboards', BarChart3, () => { setRoute('library'); setModal(''); }],
-    ['Switch Local AI Model', Server, () => {setModal('');setEngineOpen(true);}],
-    ['Test Ollama Connection', RefreshCw, () => {setModal('');setEngineOpen(true);engine.refresh();}],
-    ['Settings', Settings2, showModelSettings],
+    ['Reconcile Datasets', GitCompare, () => setModal('reconcile'), 'Data Transformations', ['Ctrl','Shift','J'], 'join diff match compare'],
+    ['Add Calculated Column', Plus, () => openCalculated(), 'Data Transformations', ['Ctrl','Shift','A'], 'formula expression'],
+    ['Trim Whitespace', Sparkles, () => runCleanupCommand('trim'), 'Data Transformations'],
+    ['Remove Duplicates', Table2, () => runCleanupCommand('dedupe'), 'Data Transformations', null, 'dedupe cleanup'],
+    ['Save Workspace', Save, savePortable, 'Workspace', ['Ctrl','S']],
+    ['Open Workspace', FolderOpen, () => { setModal(''); browsePortable(); }, 'Workspace', ['Ctrl','O'], 'folio bundle'],
+    ['Export Audit Report', BookOpen, openReport, 'Workspace', ['Ctrl','E']],
+    ['New analysis', Plus, newAnalysis, 'Workspace', workspace.singleKeyShortcuts !== false ? ['C'] : null],
+    ['Import files', Upload, () => setModal('import'), 'Workspace'],
+    ['View all sources', Layers3, () => { navigateView('sources'); setModal(''); }, 'Workspace'],
+    ['View dashboards', BarChart3, () => { navigateView('library'); setModal(''); }, 'Workspace'],
+    ['Keyboard Shortcuts', CircleHelp, () => setModal('help'), 'Workspace', ['Ctrl','/'], 'help cheatsheet'],
+    ['Settings', Settings2, showModelSettings, 'Workspace'],
+    ['Switch Local AI Model', Server, () => {setModal('');setEngineOpen(true);}, 'Local AI', null, 'ollama settings'],
+    ['Test Ollama Connection', RefreshCw, () => {setModal('');setEngineOpen(true);engine.refresh();}, 'Local AI'],
   ];
-  const filteredActions = availableActions.filter(([name]) => name.toLowerCase().includes(search.toLowerCase()));
-  const commandCursor = Math.min(commandIndex, Math.max(0,filteredActions.length - 1));
   const reconciliationTables = useMemo(() => {
     const ids = new Set(board.sourceIds);
     const catalog = [...workspace.sources.filter(source => ids.has(source.id)), ...workspace.sources.filter(source => !ids.has(source.id))];
@@ -840,22 +972,28 @@ function App() {
   const periodLabel = value => /^\d{4}-\d{2}$/.test(value) ? `${displayPeriod(value)} ${value.slice(0, 4)}` : value;
   const sideSources = route === 'sources' ? workspace.sources : activeSources;
   const summary = workspace.boards.length;
-  const handleDrag = event => event.dataTransfer.types.includes('Files');
+  const handleDrag = event => !nativeDesktop && event.dataTransfer.types.includes('Files');
+  const recipeName = (workspace.recipes || []).find(recipe => recipe.id === dropRecipe)?.name;
+  const unsaved = ready && (workspace !== portableFile.workspace || !!draft !== portableFile.draft || prompt !== portableFile.prompt);
   const currentStatus = boardStatus(board);
   const predicateStep = [...current.ledger].reverse().find(step => step.enabled !== false && step.kind === 'predicate' && step.sourceId === plan?.sourceId && step.tableIndex === plan?.tableIndex);
   const logicStep = [...current.ledger].reverse().find(step => step.enabled !== false && ['analysis','predicate','view','calculate','sort'].includes(step.kind));
   const sortStep = [...current.ledger].reverse().find(step => step.kind === 'sort' && step.enabled !== false && step.sourceId === plan?.sourceId && step.tableIndex === plan?.tableIndex);
   const logic = logicStep && { ...logicStep, text: logicStep.kind === 'predicate' ? predicateText(logicStep.test) : logicStep.kind === 'calculate' ? logicStep.expression : logicStep.kind === 'sort' ? `${logicStep.field} ${logicStep.direction < 0 ? 'desc' : 'asc'}` : JSON.stringify(logicStep.kind === 'view' ? logicStep.filter : logicStep.plan, null, 2) };
 
-  return <div className={`app layout-${layout}${pipelineOpen ? ' with-pipeline' : ''}`} style={{ '--pane-size': `${paneWidth}px` }} onDragEnter={event => { if (!handleDrag(event)) return; event.preventDefault(); dragDepth.current++; setDragging(true); }}
-    onDragOver={event => { if (handleDrag(event)) event.preventDefault(); }}
-    onDragLeave={event => { if (dragDepth.current) dragDepth.current--; if (!dragDepth.current) setDragging(false); }}
-    onDrop={event => { if (!handleDrag(event)) return; event.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles([...event.dataTransfer.files]); }}>
+  return <div className="app-shell" onDragEnter={event => { if (!handleDrag(event)) return; event.preventDefault(); dragDepth.current++; setDragging(true); }}
+    onDragOver={event => { if (!handleDrag(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDropRecipe(recipeAt(event.target)); }}
+    onDragLeave={event => { if (!handleDrag(event)) return; if (dragDepth.current) dragDepth.current--; if (!dragDepth.current) clearDrag(); }}
+    onDropCapture={event => { if (handleDrag(event)) clearDrag(); }}
+    onDrop={event => { if (!handleDrag(event)) return; event.preventDefault(); void receiveDrop([...event.dataTransfer.files]); }}>
+    <DesktopTitlebar name={portableFile.name || 'Local workspace'} unsaved={unsaved} view={route === 'dashboard' ? tab : route} navigate={navigateView}
+      onError={notifyError} engine={<LocalEngineControl engine={engine} open={engineOpen} close={() => setEngineOpen(false)} toggle={() => setEngineOpen(value=>!value)}
+        preferred={workspace.model} choose={model=>setWorkspace(value=>({...value,model}))} saveEndpoint={ollamaEndpoint=>setWorkspace(value=>({...value,ollamaEndpoint}))} />} />
+    <div className={`app layout-${layout}${pipelineOpen ? ' with-pipeline' : ''}`} style={{ '--pane-size': `${paneWidth}px` }}>
     <input ref={portableInput} className="visually-hidden" type="file" accept=".folio,application/json" aria-label="Choose Folio workspace" onChange={event => {openPortable(event.target.files[0]);event.target.value='';}} />
     <input ref={fileInput} className="visually-hidden" type="file" multiple accept={accepted} aria-label="Choose source files" onCancel={() => { pendingRecipe.current = null; }} onChange={event => { addFiles([...event.target.files]); event.target.value = ''; }} />
 
     <aside className="sidebar" aria-label="Workspace navigation">
-      <button className="brand" aria-label="Folio workspace" onClick={() => selectBoard(workspace.current)}><Wordmark /><span><strong>Folio</strong><small>Data Studio</small></span></button>
       <button className="new-analysis" onClick={newAnalysis} aria-keyshortcuts={workspace.singleKeyShortcuts === false ? undefined : 'C'}><Plus size={14} /> New analysis {workspace.singleKeyShortcuts !== false && <kbd>C</kbd>}</button>
       <div className="nav-group">
         <p>Workspace</p>
@@ -869,20 +1007,17 @@ function App() {
       </div>
       <div className="sidebar-bottom">
         <button onClick={showModelSettings}><Settings2 size={16} /> Settings</button>
-        <button onClick={() => setModal('help')}><CircleHelp size={16} /> Help & shortcuts</button>
+        <button onClick={() => setModal('help')} title="Keyboard Shortcuts (Ctrl+/)"><CircleHelp size={16} /> Help & shortcuts</button>
         <div className="workspace-status"><span className="status-dot" /> Local workspace</div>
       </div>
     </aside>
 
       <header className="topbar">
-        <div className="breadcrumbs"><button onClick={() => setRoute('dashboard')}>Workspace</button><ChevronRight size={14} /><strong>{route === 'sources' ? 'Sources' : route === 'library' ? 'Dashboards' : 'Overview'}</strong></div>
+        <span className="saved-indicator" title={bundleBusy ? 'Working…' : 'Local autosave'}><i /><span>{bundleBusy ? 'Working…' : savedLabel}</span></span>
         <div className="toolbar">
-          <LocalEngineControl engine={engine} open={engineOpen} close={() => setEngineOpen(false)} toggle={() => setEngineOpen(value=>!value)}
-            preferred={workspace.model} choose={model=>setWorkspace(value=>({...value,model}))} saveEndpoint={ollamaEndpoint=>setWorkspace(value=>({...value,ollamaEndpoint}))} />
-          <span className="saved-indicator" title={bundleBusy ? 'Working…' : savedLabel}><i /><span>{bundleBusy ? 'Working…' : savedLabel}</span></span>
           <button className="secondary reconcile-button" aria-label="Reconcile Datasets" onClick={() => setModal('reconcile')} title="Reconcile / Join"><GitCompare size={14} /><span>Reconcile</span></button>
           <button className="icon-button report-button" onClick={openReport} title="Export Report (Ctrl+E)" aria-label="Export Report"><BookOpen size={15} /></button>
-          <button className="secondary search-button" title="Command palette (Ctrl+K)" aria-label="Search commands" aria-keyshortcuts="Control+K Meta+K" onClick={() => { setSearch(''); setCommandIndex(0); setModal('commands'); }}><Search size={14} /> <kbd>Ctrl K</kbd></button>
+          <button className="secondary search-button" title="Command palette (Ctrl+K)" aria-label="Search commands" aria-keyshortcuts="Control+K Meta+K" onClick={() => setModal('commands')}><Search size={14} /><KeyCaps keys={['Ctrl','K']} /></button>
           <div className="layout-switch" role="group" aria-label="Pane layout">
             {[['editor', 'Table Only', PanelRightClose], ['split', 'Split View', Columns2], ['source', 'Source Only', Maximize2]].map(([mode, label, Icon]) => <button key={mode} className="icon-button" aria-pressed={layout === mode} title={label} aria-label={label} onClick={() => setLayout(mode)}><Icon size={14} /></button>)}
           </div>
@@ -891,7 +1026,7 @@ function App() {
         </div>
       </header>
 
-      <div className="main-wrapper" hidden={layout === 'source'}><main className="main-content">
+      <div className="main-wrapper" data-empty={route === 'dashboard' ? !dashboard && !importing : route === 'sources' ? !workspace.sources.length : !workspace.boards.length} hidden={layout === 'source'}><main className="main-content">
         {route === 'dashboard' && <>
           <header className="dashboard-title">
             <div>
@@ -989,26 +1124,21 @@ function App() {
       onLostPointerCapture={() => { splitStart.current = null; }}
       onDoubleClick={() => resizePane(290)}
       onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return; event.preventDefault(); resizePane(event.key === 'Home' ? 290 : paneWidth + (event.key === 'ArrowLeft' ? 16 : -16)); }} />}
-    {inspector && <EvidencePanel evidence={evidence} sources={sideSources} close={() => setLayout('editor')} open={openEvidence} addFiles={() => setModal('import')} importing={importing} audits={workspace.audits || {}} changeStatus={(key, status) => setWorkspace(value => ({ ...value, audits: { ...value.audits, [key]: status } }))} singleKey={workspace.singleKeyShortcuts !== false} />}
+    {inspector && <EvidencePanel evidence={evidence} sources={sideSources} close={() => setLayout('editor')} open={openEvidence} addFiles={() => setModal('import')} importing={importing} audits={workspace.audits || {}} changeStatus={changeCitation} singleKey={workspace.singleKeyShortcuts !== false} />}
     {pipelineOpen && <Pipeline ledger={latest.ledger} stage={stage} setStage={value => { setStage(value); setEvidence(null); setTab('data'); }} toggle={id => updateStep(id, false)} remove={id => updateStep(id, true)}
       recipes={workspace.recipes || []} save={saveRecipe} run={runRecipe} close={() => setPipelineOpen(false)} />}
-    {dragging && <div className="drag-overlay"><div><Upload size={32} /><h2>Drop to import</h2><p>Add spreadsheets and documents to your analysis.</p></div></div>}
-    {(status || importing) && <div className="toast" role="status">{importing ? <LoaderCircle className="spin" size={17} /> : <Database size={16} />}<span>{importing ? 'Reading your files…' : status}</span>{!importing && <button className="icon-button" aria-label="Dismiss notification" onClick={() => setStatus('')}><X size={16} /></button>}</div>}
+    </div>
+    <div className="drag-overlay" data-visible={dragging} aria-hidden={!dragging}><div className="drop-frame"><span><Upload size={24} /></span>
+      <h2>{recipeName ? `Drop files to run ${recipeName}` : 'Drop files to import into Folio'}</h2><p>{recipeName ? 'Your recipe runs on each source file.' : 'Spreadsheets, PDFs, text, and .folio workspaces'}</p></div></div>
+    <ActionToasts items={toasts} dismiss={dismiss} undoId={loading || importing || bundleBusy ? undefined : undoId} undo={undoAction} importing={importing} />
 
     {modal === 'delete' && bulk && <Modal title="Delete selected rows" close={() => setModal('')} icon={Trash2}><p>Remove <span className="numeric">{bulk.rows.length}</span> rows from the working table. The imported file remains available in Sources.</p><div className="modal-actions"><button className="secondary" onClick={() => setModal('')}>Cancel</button><button className="secondary danger" onClick={() => applyBulk()}>Delete rows</button></div></Modal>}
     {modal === 'transform' && bulk && <Modal title="Run AI Transform" close={() => setModal('')} icon={Sparkles}>
       <TransformForm rows={bulk.rows} fields={bulk.fields} model={engine.model} endpoint={engine.url} initialMode={bulk.initialMode} initialColumn={bulk.initialColumn} apply={applyBulk} close={() => setModal('')} />
     </Modal>}
     {modal === 'import' && <Modal title="Import source files" close={() => setModal('')} icon={Upload}><p>Select files from your computer or drop them anywhere in the workspace.</p><button className="drop-area" onClick={browseSources}><span className="empty-icon"><Upload size={23} /></span><strong>Browse files</strong><small>CSV, TSV, Excel, PDF, TXT, and Markdown</small></button></Modal>}
-    {modal === 'commands' && <Modal title="Command palette" close={() => setModal('')} icon={Command}>
-      <form onSubmit={event => { event.preventDefault(); filteredActions[commandCursor]?.[2](); }}><div className="command-search"><Search size={17} /><input value={search} aria-label="Find a command" placeholder="Find a command…" onChange={event => {setSearch(event.target.value);setCommandIndex(0);}} onKeyDown={event => {
-        if (!filteredActions.length || !['ArrowUp','ArrowDown'].includes(event.key)) return;
-        event.preventDefault();
-        const index=(commandCursor+(event.key==='ArrowDown'?1:-1)+filteredActions.length)%filteredActions.length;
-        setCommandIndex(index);
-        document.getElementById(`command-${index}`)?.scrollIntoView({block:'nearest'});
-      }} /></div></form>
-      <div className="command-results">{filteredActions.map(([name, Icon, run, hint],index) => <button key={name} id={`command-${index}`} data-current={index===commandCursor} onMouseEnter={()=>setCommandIndex(index)} onClick={run}><Icon size={16} /> {name}{hint ? <kbd>{hint}</kbd> : <ChevronRight size={14} />}</button>)}{!filteredActions.length && <p>No matching commands.</p>}</div>
+    {modal === 'commands' && <Modal title="Command palette" close={() => setModal('')} icon={Command} variant="command-palette">
+      <CommandMenu commands={availableActions} recent={recentCommands} remember={rememberCommand} />
     </Modal>}
     {modal === 'reconcile' && <Modal title="Reconcile / Join" close={() => setModal('')} icon={GitCompare}><ReconcileForm tables={reconciliationTables} run={runReconcile} /></Modal>}
     {modal === 'calculate' && <Modal title="Add Calculated Column" close={() => setModal('')} icon={Plus} anchor={formulaAnchor}><CalculatedForm fields={fields} rows={rows} model={engine.model} endpoint={engine.url} apply={addCalculated} /></Modal>}
@@ -1043,7 +1173,7 @@ function App() {
         <div className="modal-actions"><button className="secondary" type="button" onClick={() => setModal('')}>Cancel</button><button className="primary" type="submit">Save settings</button></div>
       </form>
     </Modal>}
-    {modal === 'help' && <Modal title="Help & shortcuts" close={() => setModal('')} icon={CircleHelp}><div className="shortcut"><span>Open command palette</span><kbd>Ctrl K</kbd></div><div className="shortcut"><span>New analysis</span><kbd>C</kbd></div><div className="shortcut"><span>Run the focused prompt</span><kbd>Enter</kbd></div><div className="shortcut"><span>Close a dialog or clear selected rows</span><kbd>Esc</kbd></div><div className="shortcut"><span>Move between focused table rows</span><kbd>↑ ↓ / J K</kbd></div><div className="shortcut"><span>Inspect the focused row</span><kbd>Space</kbd></div><p>Click a chart value to filter the dashboard and open its source. Use the Evidence tab to browse passages from your documents.</p></Modal>}
+    {modal === 'help' && <Modal title="Keyboard Shortcuts" close={() => setModal('')} icon={CircleHelp} variant="shortcuts-modal"><ShortcutCheatsheet /></Modal>}
   </div>;
 }
 

@@ -2,21 +2,27 @@
 
 Folio is a local desktop workspace for turning files and plain-language prompts into interactive dashboards. It uses Tauri v2 and supports Windows, Linux, and macOS.
 
-## Download v0.7.1
+## Install Folio
 
-| Platform | Installer |
-| --- | --- |
-| Windows x64 | [NSIS setup](../../releases/download/v0.7.1/Folio-Data-Studio_0.7.1_x64-setup.exe) · [MSI](../../releases/download/v0.7.1/Folio-Data-Studio_0.7.1_x64.msi) |
-| Linux x64 | [Debian package](../../releases/download/v0.7.1/Folio-Data-Studio_0.7.1_amd64.deb) · [AppImage](../../releases/download/v0.7.1/Folio-Data-Studio_0.7.1_amd64.AppImage) |
-| macOS 13.3 or later | [Universal disk image](../../releases/download/v0.7.1/Folio-Data-Studio_0.7.1_universal.dmg) |
+Download a prebuilt installer for your platform from **Assets** on the [latest GitHub Release](../../releases/latest).
 
-See the [latest GitHub release](../../releases/latest) for newer builds. Make the AppImage executable before running it. On Linux, the Debian installer registers the workspace MIME type. AppImage users can register it through desktop integration. The default workflow builds unsigned installers. Windows packages include the WebView2 offline installer for systems that need it.
+### Windows x64
 
-Windows users can run either installer directly and launch Folio from Start. The installer includes the application and requires no Node.js, Rust, or Visual Studio Build Tools on the user's PC. Releases also contain `SHA256SUMS.txt`. On Windows, use `Get-FileHash -Algorithm SHA256` with the installer path and compare the result with its line in the checksum file.
+1. Under **Assets**, download `Folio-Data-Studio_<version>_x64-setup.exe`. The `_x64.msi` is also available.
+2. Run the installer, then open **Folio Data Studio** from the Start menu.
+
+These installers include the compiled app and an offline WebView2 installer. Node.js, Rust, and Visual Studio Build Tools are only needed by contributors building from source. If the release has no Windows installer yet, ask a maintainer to publish one.
+
+Keep antivirus protection enabled. If it flags a **downloaded installer**, report the filename, release version, and detection name to the maintainers. Releases include `SHA256SUMS.txt`. To check a Windows download, run `Get-FileHash -Algorithm SHA256` with the installer path and compare the result with the corresponding line in that file. The default release workflow builds unsigned installers.
+
+### Linux and macOS
+
+- On Linux x64, download the `.deb` or `.AppImage`. Make the AppImage executable before running it. The Debian package registers `.folio` files with the desktop. AppImage users can register them through desktop integration.
+- On macOS 13.3 or later, download the universal `.dmg` for Intel and Apple Silicon.
 
 Double-click a `.folio` workspace to launch the installed app or open it in the running instance. If you used the Electron edition, save your workspace as a `.folio` file there and open it in this edition.
 
-## Run from source
+## Contributing and building from source
 
 Install Node.js 22.13 or newer and stable [Rust](https://rustup.rs/) 1.90 or newer. For desktop builds, install the prerequisites for your platform.
 
@@ -33,9 +39,11 @@ Use `npm run dev` for browser-only development at `http://localhost:1420`. Brows
 
 Run `npm run build:desktop` for the current platform. For the universal macOS DMG, run `npm run tauri -- build --target universal-apple-darwin --bundles dmg`. Tauri writes installers under `src-tauri/target`.
 
-### Windows source build blocked by antivirus
+### Windows contributor build blocked by antivirus
 
-An `Access is denied (os error 5)` message for `tauri-utils` can coincide with Kaspersky flagging the generated `build_script_build.exe` as `HEUR:Trojan.Win32.Sdum.gen`. This executable is a Cargo build helper generated on the development machine. If you see the alert, let Kaspersky remediate it and keep the file quarantined. Send the detection report, `rustc -Vv`, and the crate version to [Kaspersky Support](https://support.kaspersky.com/) for review. Retry local compilation once the detection is cleared, with protection enabled. You can use the GitHub installer test build below while the review is pending.
+Kaspersky has flagged a Cargo helper generated while compiling `tauri-utils v2.10.4` on Windows. The detection is `HEUR:Trojan.Win32.Sdum.gen` for `build_script_build.exe`, and Cargo may report `Access is denied (os error 5)`. The cause of the detection is unconfirmed.
+
+If you see that alert, keep protection enabled and leave the helper quarantined. Send the detection report, `rustc -Vv`, and the crate version for review. While you wait, use the [GitHub installer test build](#test-a-windows-installer-before-publishing) to build a desktop installer or run `npm run dev` for browser-only development. [Kaspersky Support](https://support.kaspersky.com/)
 
 ## GitHub releases
 

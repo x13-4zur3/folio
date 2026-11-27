@@ -1,1 +1,22 @@
-{ "bundle": { "targets": ["dmg"] } }
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Folio Data Studio",
+        "width": 1480,
+        "height": 960,
+        "minWidth": 1100,
+        "minHeight": 720,
+        "backgroundColor": "#08090A",
+        "theme": "Dark",
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 12, "y": 11 },
+        "dragDropEnabled": true
+      }
+    ]
+  },
+  "bundle": { "targets": ["dmg"] }
+}

@@ -1,11 +1,13 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow, type DragDropEvent } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readFile, readTextFile, remove, rename, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { DEFAULT_ENDPOINT, endpointUrl, prepareChat, readChat, validateModels } from './ollamaProtocol.js';
 
 export const nativeDesktop = isTauri();
+export const applePlatform = /Mac/.test(navigator.platform);
 
 export interface WorkspaceFile {
   name: string;
@@ -19,18 +21,28 @@ const sourceMime: Record<string, string> = {
   pdf:'application/pdf', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
 
-export async function chooseSources(): Promise<File[]> {
-  const selected = await open({ multiple:true, title:'Import source files', filters:[{ name:'Folio source files', extensions:Object.keys(sourceMime) }] });
-  return Promise.all((selected || []).map(async path => {
-    const name = basename(path);
-    const type = sourceMime[name.split('.').at(-1)?.toLowerCase() || ''] || '';
+const extensionOf = (path: string) => basename(path).match(/\.([^.]+)$/)?.[1]?.toLowerCase() || '';
+export const isWorkspaceName = (path: string) => extensionOf(path) === 'folio';
+export const isSourceName = (path: string) => Object.hasOwn(sourceMime, extensionOf(path));
+
+export async function readSourcePaths(paths: string[]): Promise<File[]> {
+  return Promise.all(paths.map(async path => {
     const contents = new Uint8Array(await readFile(path));
-    return new File([contents], name, { type });
+    return new File([contents], basename(path), { type:sourceMime[extensionOf(path)] || '' });
   }));
 }
 
-function workspaceAt(path: string): WorkspaceFile {
+export async function chooseSources(): Promise<File[]> {
+  const selected = await open({ multiple:true, title:'Import source files', filters:[{ name:'Folio source files', extensions:Object.keys(sourceMime) }] });
+  return readSourcePaths(selected || []);
+}
+
+export function workspaceAt(path: string): WorkspaceFile {
   return { name:basename(path), text:() => readTextFile(path) };
+}
+
+export function watchFileDrops(handler: (event: DragDropEvent) => void) {
+  return getCurrentWindow().onDragDropEvent(event => handler(event.payload));
 }
 
 export async function chooseWorkspace(): Promise<WorkspaceFile | null> {
@@ -57,7 +69,7 @@ export async function watchWorkspaceFiles(onOpen: (file: WorkspaceFile) => void)
   return () => { active = false; unlisten(); };
 }
 
-export async function saveFile(name: string, contents: Blob | string): Promise<boolean> {
+export async function saveFile(name: string, contents: Blob | string): Promise<string | null> {
   if (!nativeDesktop) {
     const blob = typeof contents === 'string' ? new Blob([contents], { type:'application/json' }) : contents;
     const url = URL.createObjectURL(blob);
@@ -66,7 +78,7 @@ export async function saveFile(name: string, contents: Blob | string): Promise<b
     anchor.download = name;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    return true;
+    return name;
   }
   const filename = basename(name);
   const extension = filename.match(/\.([^.]+)$/)?.[1];
@@ -74,7 +86,7 @@ export async function saveFile(name: string, contents: Blob | string): Promise<b
     defaultPath:filename,
     ...(extension && { filters:[{ name:extension.toUpperCase() + ' file', extensions:[extension] }] }),
   });
-  if (!destination) return false;
+  if (!destination) return null;
   const temporary = await invoke<string>('stage_export', { destination });
   try {
     if (typeof contents === 'string') await writeTextFile(temporary, contents);
@@ -84,7 +96,7 @@ export async function saveFile(name: string, contents: Blob | string): Promise<b
     await remove(temporary).catch(() => {});
     throw error;
   }
-  return true;
+  return basename(destination);
 }
 
 export async function copyOllamaCommand(): Promise<void> {

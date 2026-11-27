@@ -7,12 +7,25 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri_plugin_fs::FsExt;
 use url::Url;
 
 #[derive(Default)]
 struct PendingPaths(Mutex<Vec<PathBuf>>);
+
+fn is_import_path(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "csv" | "tsv" | "xlsx" | "txt" | "md" | "pdf" | "folio"
+                )
+            })
+}
 
 fn workspace_argument(argument: &str, cwd: &Path) -> Option<PathBuf> {
     if argument.starts_with('-') {
@@ -115,6 +128,14 @@ fn main() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                let scope = window.fs_scope();
+                for path in paths.iter().filter(|path| is_import_path(path)) {
+                    let _ = scope.allow_file(path);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             take_workspace_paths,
             stage_export,
