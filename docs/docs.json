@@ -1,6 +1,6 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "willow",
+  "theme": "aspen",
   "name": "Folio Data Studio",
   "description": "Install Folio and learn how to analyze, reconcile, and verify files on your desktop.",
   "colors": {
