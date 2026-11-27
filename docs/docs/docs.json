@@ -1,0 +1,46 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Folio Data Studio",
+  "description": "Install Folio and learn how to analyze, reconcile, and verify files on your desktop.",
+  "colors": {
+    "primary": "#6753C7",
+    "light": "#B8ADFF",
+    "dark": "#5947B0"
+  },
+  "appearance": { "default": "dark" },
+  "background": { "color": { "light": "#FFFFFF", "dark": "#08090A" } },
+  "favicon": "/images/folio.png",
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get started",
+        "pages": ["index", "installation", "quickstart"]
+      },
+      {
+        "group": "Guides",
+        "pages": [
+          "guides/workspaces",
+          "guides/analyze-data",
+          "guides/pipelines",
+          "guides/reconcile-and-batch",
+          "guides/pdf-verification-and-reports",
+          "guides/local-ai"
+        ]
+      },
+      {
+        "group": "Reference",
+        "pages": ["reference/keyboard-shortcuts", "reference/troubleshooting"]
+      },
+      {
+        "group": "Contribute",
+        "pages": ["contributing/build-and-release"]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [{ "label": "GitHub", "href": "https://github.com/x13-4zur3/folio" }],
+    "primary": { "type": "button", "label": "Download Folio", "href": "https://github.com/x13-4zur3/folio/releases" }
+  },
+  "footer": { "socials": { "github": "https://github.com/x13-4zur3/folio" } }
+}

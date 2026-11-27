@@ -1,0 +1,16 @@
+<nav class="doc-nav" aria-label="Documentation">
+  {% for group in site.docs_navigation %}
+    <section>
+      <h2>{{ group.title | escape }}</h2>
+      <ul>
+        {% for path in group.pages %}
+          {% assign filename = path | append: '.md' %}
+          {% assign doc = site.pages | where: 'path', filename | first %}
+          {% if doc %}
+            <li><a href="{{ doc.url | relative_url }}"{% if doc.url == page.url %} aria-current="page"{% endif %}>{{ doc.sidebarTitle | default: doc.title | escape }}</a></li>
+          {% endif %}
+        {% endfor %}
+      </ul>
+    </section>
+  {% endfor %}
+</nav>

@@ -1,0 +1,35 @@
+title: Folio Data Studio
+description: Install Folio and learn how to analyze, reconcile, and verify files on your desktop.
+url: https://x13-4zur3.github.io
+baseurl: /folio
+repository_url: https://github.com/x13-4zur3/folio
+releases_url: https://github.com/x13-4zur3/folio/releases
+permalink: pretty
+exclude:
+  - docs.json
+defaults:
+  - scope:
+      path: ""
+      type: pages
+    values:
+      layout: default
+  - scope:
+      path: index.md
+      type: pages
+    values:
+      permalink: /
+docs_navigation:
+  - title: Get started
+    pages: [index, installation, quickstart]
+  - title: Guides
+    pages:
+      - guides/workspaces
+      - guides/analyze-data
+      - guides/pipelines
+      - guides/reconcile-and-batch
+      - guides/pdf-verification-and-reports
+      - guides/local-ai
+  - title: Reference
+    pages: [reference/keyboard-shortcuts, reference/troubleshooting]
+  - title: Contribute
+    pages: [contributing/build-and-release]

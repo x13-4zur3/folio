@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{ page.description | default: site.description | escape }}">
+  <title>{{ page.title | escape }}{% unless page.title == site.title %} · {{ site.title | escape }}{% endunless %}</title>
+  <link rel="icon" href="{{ '/images/folio.png' | relative_url }}">
+  <link rel="stylesheet" href="{{ '/assets/docs.css' | relative_url }}">
+</head>
+<body>
+  <a class="skip-link" href="#doc-content">Skip to content</a>
+  <header class="site-header">
+    <div class="header-content">
+      <a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/images/folio.png' | relative_url }}" alt="" width="32" height="32">{{ site.title | escape }}</a>
+      <a href="{{ site.repository_url }}">GitHub</a>
+      <a class="download-link" href="{{ site.releases_url }}">Download</a>
+    </div>
+  </header>
+  <div class="site-body">
+    <aside class="desktop-navigation">{% include navigation.html %}</aside>
+    <details class="mobile-navigation">
+      <summary>Documentation menu</summary>
+      {% include navigation.html %}
+    </details>
+    <main class="doc-content" id="doc-content">
+      <h1>{{ page.title | escape }}</h1>
+      {% if page.description %}<p class="description">{{ page.description | escape }}</p>{% endif %}
+      {%- comment -%} Resolve shared Markdown links to Jekyll page URLs under the repository prefix. {%- endcomment -%}
+      {%- assign body = content -%}
+      {%- for doc in site.pages -%}
+        {%- assign extension = doc.path | split: '.' | last -%}
+        {%- if extension == 'md' -%}
+          {%- assign source = doc.path | remove: '.md' | prepend: 'href="/' -%}
+          {%- assign destination = doc.url | relative_url | prepend: 'href="' -%}
+          {%- assign source_page = source | append: '"' -%}
+          {%- assign destination_page = destination | append: '"' -%}
+          {%- assign source_anchor = source | append: '#' -%}
+          {%- assign destination_anchor = destination | append: '#' -%}
+          {%- assign body = body | replace: source_page, destination_page | replace: source_anchor, destination_anchor -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ body }}
+    </main>
+  </div>
+</body>
+</html>
