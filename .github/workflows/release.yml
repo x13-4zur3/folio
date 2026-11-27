@@ -79,11 +79,14 @@ jobs:
         run: |
           set -euo pipefail
           mount="$(mktemp -d)"
-          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rmdir "$mount"' EXIT
-          hdiutil attach verified/*.dmg -mountpoint "$mount" -readonly -nobrowse
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rmdir "$mount" 2>/dev/null || true' EXIT
+          # This is Folio's own DMG. Accept its bundled Apache license for the runner's read-only mount.
+          hdiutil attach verified/*.dmg -mountpoint "$mount" -readonly -nobrowse <<< 'Y'
           app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          binary="$app/Contents/MacOS/$executable"
+          lipo -archs "$binary"
+          lipo -verify_arch arm64 x86_64 "$binary"
       - uses: actions/upload-artifact@v4
         with:
           name: verified-${{ matrix.name }}
