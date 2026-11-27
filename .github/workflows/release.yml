@@ -1,0 +1,119 @@
+name: Checks and desktop releases
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+
+  desktop:
+    name: Build ${{ matrix.name }}
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x64
+            args: --target x86_64-unknown-linux-gnu --bundles deb,appimage
+            rust-targets: x86_64-unknown-linux-gnu
+            bundle: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+          - os: windows-latest
+            name: windows-x64
+            args: --target x86_64-pc-windows-msvc --bundles nsis,msi
+            rust-targets: x86_64-pc-windows-msvc
+            bundle: src-tauri/target/x86_64-pc-windows-msvc/release/bundle
+          - os: macos-latest
+            name: macos-universal
+            args: --target universal-apple-darwin --bundles dmg
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            bundle: src-tauri/target/universal-apple-darwin/release/bundle
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - name: Install Linux packaging prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+          if apt-cache show libfuse2t64 >/dev/null 2>&1; then sudo apt-get install -y libfuse2t64; else sudo apt-get install -y libfuse2; fi
+      - run: npm ci
+      - run: node scripts/release.mjs version
+      - name: Build desktop installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          CARGO_INCREMENTAL: '0'
+        with:
+          args: ${{ matrix.args }} -- --locked
+          includeUpdaterJson: false
+      - name: Verify installers and normalize release names
+        run: node scripts/release.mjs verify "${{ matrix.bundle }}" verified
+      - name: Verify macOS app includes Apple Silicon and Intel
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount="$(mktemp -d)"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true; rmdir "$mount"' EXIT
+          hdiutil attach verified/*.dmg -mountpoint "$mount" -readonly -nobrowse
+          app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ matrix.name }}
+          path: verified/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish verified installers
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verified-*
+          path: verified
+          merge-multiple: true
+      - run: node scripts/release.mjs verify-release verified
+      - name: Attach all installers and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Folio Data Studio $GITHUB_REF_NAME" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" verified/* --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false

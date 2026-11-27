@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/folio.desktop",
+        "depends": ["shared-mime-info"],
+        "files": { "/usr/share/mime/packages/folio-workspace.xml": "linux/folio-workspace.xml" }
+      },
+      "appimage": {
+        "files": { "/usr/share/mime/packages/folio-workspace.xml": "linux/folio-workspace.xml" }
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+name: Windows installer test build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build Windows x64 installers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - name: Build NSIS and MSI installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          CARGO_INCREMENTAL: '0'
+        with:
+          args: --target x86_64-pc-windows-msvc --bundles nsis,msi -- --locked
+          includeUpdaterJson: false
+      - name: Verify Windows installers and write checksums
+        run: |
+          node scripts/release.mjs verify src-tauri/target/x86_64-pc-windows-msvc/release/bundle verified
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/release.mjs checksums verified
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folio-Windows-x64-installers
+          path: verified/*
+          if-no-files-found: error
